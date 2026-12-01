@@ -54,17 +54,13 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "https://api.anthropic.com/v1/messages",
+        "url": "https://openrouter.ai/api/v1/chat/completions",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
             {
-              "name": "x-api-key",
-              "value": "={{ $env.ANTHROPIC_API_KEY }}"
-            },
-            {
-              "name": "anthropic-version",
-              "value": "2023-06-01"
+              "name": "Authorization",
+              "value": "={{ \"Bearer \" + $env.OPENROUTER_API_KEY }}"
             },
             {
               "name": "content-type",
@@ -74,11 +70,11 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({\n  model: 'claude-haiku-5-5',\n  max_tokens: 300,\n  messages: [{\n    role: 'user',\n    content: 'Ringkas pesanan toko online ini dalam 2 kalimat Bahasa Indonesia. Tandai dengan \"PERLU DICEK\" jika ada yang janggal (nominal tidak wajar, status aneh, data kosong).\\n' + JSON.stringify($json.order)\n  }]\n}) }}",
+        "jsonBody": "={{ JSON.stringify({\n  model: $env.OPENROUTER_MODEL,\n  max_tokens: 300,\n  messages: [{\n    role: 'user',\n    content: 'Ringkas pesanan toko online ini dalam 2 kalimat Bahasa Indonesia. Tandai dengan \"PERLU DICEK\" jika ada yang janggal (nominal tidak wajar, status aneh, data kosong).\\n' + JSON.stringify($json.order)\n  }]\n}) }}",
         "options": {}
       },
       "id": "n4",
-      "name": "AI Summary (Claude)",
+      "name": "AI Summary (LLM)",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
@@ -89,7 +85,7 @@
     {
       "parameters": {
         "chatId": "={{ $env.TELEGRAM_CHAT_ID }}",
-        "text": "={{ '🛒 Order ' + ($('Verify Signature').item.json.order.order_id || '-') + '\\n' + $json.content[0].text }}",
+        "text": "={{ '🛒 Order ' + ($('Verify Signature').item.json.order.order_id || '-') + '\\n' + $json.choices[0].message.content }}",
         "additionalFields": {}
       },
       "id": "n5",
@@ -163,7 +159,7 @@
       "main": [
         [
           {
-            "node": "AI Summary (Claude)",
+            "node": "AI Summary (LLM)",
             "type": "main",
             "index": 0
           }
@@ -177,7 +173,7 @@
         ]
       ]
     },
-    "AI Summary (Claude)": {
+    "AI Summary (LLM)": {
       "main": [
         [
           {
