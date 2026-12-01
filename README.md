@@ -1,39 +1,86 @@
 # n8n Order Alert Webhook + AI Summary
 
-Workflow n8n yang menerima event order lewat webhook, memverifikasi signature
-HMAC-SHA256, merangkum order memakai LLM (Claude API), lalu mengirim alert ke
-Telegram. Request dengan signature salah ditolak dengan HTTP 401.
+A self-hosted n8n workflow that receives order events over a webhook, verifies an
+HMAC-SHA256 signature, summarizes valid orders with an LLM, and sends the result
+to Telegram. Requests with a bad signature are rejected with HTTP 401 before any
+LLM call is made.
 
 ```
-Webhook (POST) -> Verify Signature (HMAC) -> valid? -+-> AI Summary (Claude) -> Telegram -> 200
-                                                     +-> 401
+Webhook (POST) -> Verify Signature (HMAC) -> Signature valid? -+-> AI Summary (Claude) -> Telegram Alert -> 200
+                                                               +-> 401
 ```
 
-Konsep ini meniru alur webhook payment gateway di proyek Dragon Store
-(verifikasi signature sebelum memproses event).
+The signature check mirrors how payment-gateway webhooks work in my
+[Dragon Store](https://dragonstorepb.com) project: verify first, process after.
+
+## What I built
+
+- **Signature verification** in an n8n Code node: HMAC-SHA256 over the request
+  body with a shared secret, compared in constant time (`crypto.timingSafeEqual`).
+- **Branching**: invalid signature returns `401` immediately, so unsigned traffic
+  never reaches the LLM or Telegram.
+- **LLM step**: an HTTP Request node calling the Anthropic Messages API directly
+  (no community node). The prompt asks for a two-sentence order summary in
+  Indonesian and a `PERLU DICEK` ("needs review") flag when something looks off:
+  odd amount, strange status, or missing data.
+- **Alert**: the summary is sent to a Telegram chat through a bot.
+- **Self-hosted** with Docker Compose; secrets come from environment variables.
+
+## LLM used
+
+| Item | Value |
+| --- | --- |
+| Provider / API | Anthropic Messages API (`https://api.anthropic.com/v1/messages`) |
+| Model | `claude-haiku-5-5` |
+| Max output | 300 tokens per order |
+| Where to change it | the `model` field in the **AI Summary (Claude)** node's JSON body |
+
+A small, fast model is enough here: the task is a short summary of one JSON
+object, so cost and latency stay low.
+
+## Stack
+
+n8n (Docker) · Anthropic API · Telegram Bot API · Node `crypto` (HMAC)
 
 ## Setup
-1. Salin `.env.example` jadi `.env`, isi `WEBHOOK_SECRET`, `ANTHROPIC_API_KEY`, `TELEGRAM_CHAT_ID`.
-2. `docker compose up -d`, buka http://localhost:5678 dan buat akun owner.
-3. Import `workflow.json` (menu Workflows > Import from file).
-4. Di node **Telegram Alert**, buat credential dengan token dari @BotFather.
-   Kirim satu pesan ke bot-nya dulu supaya bisa mengirim ke chat kamu.
-5. Klik **Execute workflow** (mode test), lalu jalankan curl di bawah.
-   Untuk pemakaian terus-menerus, aktifkan workflow dan pakai URL `/webhook/order-alert`.
+
+1. Copy `.env.example` to `.env` and fill in `WEBHOOK_SECRET`, `ANTHROPIC_API_KEY`
+   and `TELEGRAM_CHAT_ID`.
+2. Run `docker compose up -d`, open http://localhost:5678 and create the owner account.
+3. Import `workflow.json` (Workflows > Import from file).
+4. In the **Telegram Alert** node, create a credential with the bot token from
+   @BotFather. Send the bot one message first so it can message your chat.
+5. Click **Execute workflow** (test mode) and run the curl commands below.
+   For continuous use, activate the workflow and call `/webhook/order-alert`
+   instead of `/webhook-test/order-alert`.
+
+`docker-compose.yml` sets `NODE_FUNCTION_ALLOW_BUILTIN=crypto` (so the Code node can
+use `crypto`) and `N8N_BLOCK_ENV_ACCESS_IN_NODE=false` (so nodes can read the
+variables from `.env`).
 
 ## Test
+
 ```bash
 BODY='{"order_id":"DS-1042","customer":"budi","item":"Diamond 86","amount":25000,"status":"paid"}'
 SIG=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$WEBHOOK_SECRET" | awk '{print $2}')
 
-# signature benar -> 200 + alert Telegram
+# valid signature -> 200 + Telegram alert
 curl -X POST http://localhost:5678/webhook-test/order-alert \
   -H "Content-Type: application/json" -H "x-signature: $SIG" -d "$BODY"
 
-# signature salah -> 401
+# wrong signature -> 401, no LLM call, no alert
 curl -i -X POST http://localhost:5678/webhook-test/order-alert \
-  -H "Content-Type: application/json" -H "x-signature: salah" -d "$BODY"
+  -H "Content-Type: application/json" -H "x-signature: wrong" -d "$BODY"
 ```
 
-Catatan: signature dihitung dari `JSON.stringify` body, jadi kirim JSON compact
-(tanpa spasi) seperti contoh di atas.
+The signature is computed over `JSON.stringify` of the parsed body, so send compact
+JSON (no extra spaces) like the example above.
+
+## Known limitations
+
+- The HMAC is computed over the re-serialized JSON, not the raw request bytes. This
+  works when the sender uses the same compact serialization; a production setup
+  should verify the raw body.
+- No timestamp or nonce, so a captured valid request could be replayed.
+- If the Anthropic call fails, the workflow stops at that node and no `200` is
+  returned. There is no retry or fallback alert yet.
